@@ -2,9 +2,18 @@
 
 A complete 5G Standalone (SA) network running end to end on a single machine: a simulated phone registers on my own 5G core, opens a data session and reaches the internet through the 5G user plane.
 
-**Status:** v1, local deployment working (Nov 2026). Next: protocol analysis, throughput tests, AWS deployment.
+**Status:** v2 (Dec 2026): local deployment, protocol analysis and throughput tests done. Next: network slicing and AWS deployment.
 
-**Result:** UE registered, PDU session established, `ping 8.8.8.8` through the 5G tunnel with **0% packet loss (~18 ms avg)**.
+## Results
+
+| Test | Result |
+| --- | --- |
+| Registration + PDU session | UE registered, PDU session established (`uesimtun0`) |
+| Connectivity | `ping 8.8.8.8` through the 5G tunnel: **0% loss, ~18-23 ms avg** |
+| NGAP (N2) capture | Full registration flow captured: 13 NGAP messages, from InitialUEMessage to PDUSessionResourceSetupResponse |
+| GTP-U (N3) capture | ICMP from UE (192.168.100.x) encapsulated in GTP-U (UDP 2152) between gNB and UPF |
+| Uplink throughput (iperf3, TCP, 5 Mbit/s cap) | **5.02 Mbit/s**, 4 retransmissions |
+| Downlink throughput (iperf3, TCP, 5 Mbit/s cap) | **5.03 Mbit/s**, 6 retransmissions |
 
 ## Architecture
 
@@ -55,6 +64,31 @@ docker compose -f nr-ue.yaml  up -d && docker logs nr_ue  --tail 15
 docker exec nr_ue ping -I uesimtun0 -c 4 8.8.8.8
 ```
 
+## Protocol analysis (Wireshark)
+
+```bash
+# Capture N2 signalling (SCTP/NGAP) and N3 user plane (GTP-U, UDP 2152) on the VM
+sudo tcpdump -i any -w ~/capture_5g.pcap 'sctp or udp port 2152'
+# In another terminal: generate traffic (UE re-registration + ping), then Ctrl+C the capture
+docker restart nr_ue && sleep 15 && docker exec nr_ue ping -I uesimtun0 -c 10 8.8.8.8
+# Copy the capture to the host and open it in Wireshark (filters: ngap, gtp)
+scp -P 2222 wessal@127.0.0.1:~/capture_5g.pcap .
+```
+
+Observed NGAP sequence: InitialUEMessage (Registration request) → Authentication request/response → Security mode command → InitialContextSetup → PDUSessionResourceSetup. With `gtp`, each packet shows two IP layers: the outer gNB → UPF tunnel (172.22.0.23 → 172.22.0.8, UDP 2152) and the inner UE → 8.8.8.8 ICMP.
+
+## Throughput tests (iperf3)
+
+```bash
+sudo apt install -y iperf3
+iperf3 -s -D                                   # server on the VM (172.22.0.1 on the Docker network)
+UE_IP=$(docker exec nr_ue ip -4 -o addr show uesimtun0 | awk '{print $4}' | cut -d/ -f1)
+PID=$(docker inspect -f '{{.State.Pid}}' nr_ue)
+# Run the VM's iperf3 inside the UE network namespace, bound to the 5G tunnel address
+sudo nsenter -t $PID -n iperf3 -c 172.22.0.1 -B $UE_IP -t 10 -b 5M      # uplink
+sudo nsenter -t $PID -n iperf3 -c 172.22.0.1 -B $UE_IP -t 10 -b 5M -R   # downlink
+```
+
 ## Troubleshooting
 
 **MongoDB exited with code 100, WebUI not responding.** The logs showed `No space left on device`: the Ubuntu installer had only allocated 12 GB of the 23 GB virtual disk to the root volume. Fix:
@@ -63,6 +97,10 @@ docker exec nr_ue ping -I uesimtun0 -c 4 8.8.8.8
 sudo lvextend -r -l +100%FREE /dev/ubuntu-vg/ubuntu-lv
 docker compose -f sa-deploy.yaml down && docker compose -f sa-deploy.yaml up -d
 ```
+
+**VM freezing during an unlimited iperf3 test.** UERANSIM simulates the gNB and UE entirely in user space. An uncapped TCP test saturated the 2 vCPUs of the VM, froze SSH and stalled the user plane (ping 100% loss). Fix: cap the rate with `-b 5M`, then restart the user plane (`docker restart upf`, then `nr_gnb`, then `nr_ue`).
+
+**Unstable VM after "Save state".** Resuming the VM from a saved state left the user plane down and the VM sluggish. A clean reboot fixed it; the VM is now shut down normally instead.
 
 ## Screenshots
 
@@ -73,14 +111,19 @@ docker compose -f sa-deploy.yaml down && docker compose -f sa-deploy.yaml up -d
 | gNB: NG Setup successful | ![gnb](screenshots/07-gnb-ng-setup.png) |
 | UE: PDU session established (`uesimtun0`, 192.168.100.2) | ![ue](screenshots/08-ue-pdu-session.png) |
 | Ping through the 5G user plane | ![ping](screenshots/09-ping-through-5g.png) |
+| Wireshark: NGAP registration flow | ![ngap](screenshots/10-wireshark-ngap.png) |
+| Wireshark: GTP-U encapsulation | ![gtpu](screenshots/11-wireshark-gtpu.png) |
+| iperf3 uplink | ![up](screenshots/12-iperf3-uplink.png) |
+| iperf3 downlink | ![down](screenshots/13-iperf3-downlink.png) |
 
 All setup screenshots are in [`screenshots/`](screenshots). A step-by-step command log (in French) is in [`docs/Journal_5G_FR.pdf`](docs/Journal_5G_FR.pdf).
 
 ## Roadmap
 
 - [x] Local 5G SA deployment (core + gNB + UE), end-to-end connectivity
-- [ ] Wireshark capture and analysis of NGAP (N2) and GTP-U (N3)
-- [ ] Throughput and latency measurements with iperf3
+- [x] Wireshark capture and analysis of NGAP (N2) and GTP-U (N3)
+- [x] Throughput measurements with iperf3 (uplink and downlink)
+- [ ] Find the maximum throughput of the simulated RAN (increase the cap step by step)
 - [ ] Network slicing (eMBB / URLLC)
 - [ ] Deployment on AWS (VPC, subnets, security groups)
 

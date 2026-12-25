@@ -151,7 +151,7 @@ The jump in retransmissions above 200 Mbit/s shows the processing limit of UERAN
 
 ## Documentation
 
-Full technical log (French): [`docs/Journal_5G_FR.pdf`](docs/Journal_5G_FR.pdf) – LaTeX source in `docs/Journal_5G_FR.tex`.
+Full technical log (French): [`docs/Journal_5G_FR.pdf`](docs/Journal_5G_FR.pdf).
 
 ## Author
 

@@ -155,4 +155,4 @@ Full technical log (French): [`docs/Journal_5G_FR.pdf`](docs/Journal_5G_FR.pdf).
 
 ## Author
 
-Wessal Loubat – ENSEEIHT (Toulouse INP), Telecommunications & Networks
+Wessal Loubat – ENSEEIHT (Toulouse INP), Telecommunications

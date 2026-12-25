@@ -1,132 +1,158 @@
-# Private 5G Standalone Network (Open5GS + UERANSIM)
+# Private 5G Standalone Network on AWS (Open5GS + UERANSIM)
 
-A complete 5G Standalone (SA) network running end to end on a single machine: a simulated phone registers on my own 5G core, opens a data session and reaches the internet through the 5G user plane.
+A complete 5G Standalone network, first deployed on a local VM, then on AWS in a segmented architecture:
+the 5G core runs in a **private subnet with no public IP**, the simulated radio access network runs in a public subnet,
+traffic is restricted to 5G protocols only, administration needs **no SSH port**, and NAS signalling is **ciphered with NEA2**.
 
-**Status:** v2 (Dec 2026): local deployment, protocol analysis and throughput tests done. Next: network slicing and AWS deployment.
+> Status: in progress (Nov 2026 – present). Next steps: network slicing (eMBB / URLLC), Terraform, CloudWatch.
 
 ## Results
 
-| Test | Result |
-| --- | --- |
-| Registration + PDU session | UE registered, PDU session established (`uesimtun0`) |
-| Connectivity | `ping 8.8.8.8` through the 5G tunnel: **0% loss, ~18-23 ms avg** |
-| NGAP (N2) capture | Full registration flow captured: 13 NGAP messages, from InitialUEMessage to PDUSessionResourceSetupResponse |
-| GTP-U (N3) capture | ICMP from UE (192.168.100.x) encapsulated in GTP-U (UDP 2152) between gNB and UPF |
-| Uplink throughput (iperf3, TCP, 5 Mbit/s cap) | **5.02 Mbit/s**, 4 retransmissions |
-| Downlink throughput (iperf3, TCP, 5 Mbit/s cap) | **5.03 Mbit/s**, 6 retransmissions |
+| Metric | Local VM | AWS, segmented architecture |
+|---|---|---|
+| UE registration and PDU session | ✅ | ✅ |
+| Max uplink throughput (iperf3, TCP) | ≈ 5 Mbit/s (CPU saturation) | **343 Mbit/s** |
+| Max downlink throughput | ≈ 5 Mbit/s | **303 Mbit/s** |
+| Latency (ping 8.8.8.8 through the 5G tunnel) | 18–23 ms | **4.9 ms** |
+| NAS signalling ciphering | NEA0 (none) | **NEA2** |
 
 ## Architecture
 
-```
- UE (UERANSIM) --- radio (simulated) --- gNB (UERANSIM)
-                                           |  N2 (NGAP / SCTP)      N3 (GTP-U)
-                                           v                           v
-               5G Core (Open5GS):  AMF  <-->  SMF  <-->  UPF  ----->  Internet
-                                   NRF, SCP, AUSF, UDM, UDR, PCF, NSSF, BSF
-                                   MongoDB (subscribers) + WebUI
-```
+![Architecture](screenshots/00_architecture.png)
 
 | Component | Role |
-| --- | --- |
-| VirtualBox + Ubuntu Server 22.04 | Host VM (`5g-lab`) |
-| Docker / Docker Compose | Runs every network function as a container |
-| Open5GS | 5G core network functions |
-| UERANSIM | Simulated gNB (base station) and UE (phone) |
-| [docker_open5gs](https://github.com/herlesupreeth/docker_open5gs) | Open-source Docker setup used as the base |
+|---|---|
+| **Open5GS** | 5G core: AMF, SMF, UPF, NRF, AUSF, UDM, UDR, PCF, NSSF, BSF, SCP, MongoDB, WebUI |
+| **UERANSIM** | simulated gNB (base station) and UE (phone) |
+| **Docker** | deployment, based on [herlesupreeth/docker_open5gs](https://github.com/herlesupreeth/docker_open5gs) |
+| **AWS** | VPC, EC2, IAM, Systems Manager – region eu-north-1 |
 
-## How to reproduce
+## 1. Local deployment (VirtualBox, Ubuntu 22.04)
 
 ```bash
-# 1. Install Docker
-sudo apt update && sudo apt upgrade -y
-sudo apt install -y docker.io docker-compose-v2 git
-sudo usermod -aG docker $USER        # then log out / log in
-
-# 2. Get the project and the prebuilt images
 git clone https://github.com/herlesupreeth/docker_open5gs && cd docker_open5gs
-docker pull ghcr.io/herlesupreeth/docker_open5gs:master
-docker tag  ghcr.io/herlesupreeth/docker_open5gs:master docker_open5gs
-docker pull ghcr.io/herlesupreeth/docker_ueransim:master
-docker tag  ghcr.io/herlesupreeth/docker_ueransim:master docker_ueransim
-
-# 3. Set the host IP and start the 5G core
-sed -i 's/^DOCKER_HOST_IP=.*/DOCKER_HOST_IP=10.0.2.15/' .env
-docker compose -f sa-deploy.yaml up -d
-
-# 4. Register the subscriber in the WebUI (http://localhost:9999, admin / 1423)
-grep UE1 .env    # IMSI, K and OP to enter (USIM type: OP)
-
-# 5. Start the gNB and the UE
-docker compose -f nr-gnb.yaml up -d && docker logs nr_gnb --tail 10
-docker compose -f nr-ue.yaml  up -d && docker logs nr_ue  --tail 15
-
-# 6. Test internet through the 5G tunnel
+docker pull ghcr.io/herlesupreeth/docker_open5gs:master && docker tag ghcr.io/herlesupreeth/docker_open5gs:master docker_open5gs
+docker pull ghcr.io/herlesupreeth/docker_ueransim:master && docker tag ghcr.io/herlesupreeth/docker_ueransim:master docker_ueransim
+docker compose -f sa-deploy.yaml up -d      # 5G core
+# subscriber added in the WebUI (IMSI 001011234567895)
+docker compose -f nr-gnb.yaml up -d         # gNB
+docker compose -f nr-ue.yaml up -d          # UE
 docker exec nr_ue ping -I uesimtun0 -c 4 8.8.8.8
 ```
 
-## Protocol analysis (Wireshark)
+![UE registration](screenshots/01_local_ue_registration.png)
+
+## 2. Protocol analysis with Wireshark
+
+The 13 NGAP/NAS messages of a registration (Registration request → 5G-AKA authentication → Security mode → InitialContextSetup → PDU session):
+
+![NGAP](screenshots/02_wireshark_ngap.png)
+
+GTP-U encapsulation on N3: outer IP header gNB → UPF (UDP 2152), inner IP header UE → 8.8.8.8:
+
+![GTP-U](screenshots/03_wireshark_gtpu.png)
+
+## 3. Segmented AWS architecture
+
+**Network.** VPC `10.0.0.0/16` with a public subnet (Internet Gateway) and a private subnet (default route to a NAT Gateway).
+
+![VPC](screenshots/04_aws_vpc.png)
+
+**Security groups** (rules reference each other; no administration port open):
+
+| Group | Inbound rule | Purpose |
+|---|---|---|
+| `5g-core-sg` | SCTP (IP protocol 132) from `5g-ran-sg` | NGAP (N2), gNB → AMF |
+| `5g-core-sg` | UDP 2152 from `5g-ran-sg` | GTP-U (N3), gNB → UPF |
+| `5g-ran-sg` | UDP 2152 from `5g-core-sg` | GTP-U (N3), UPF → gNB |
+
+**Access without SSH.** IAM role with `AmazonSSMManagedInstanceCore` on both instances; shell access through AWS Systems Manager Session Manager (outbound HTTPS only).
+
+**Instances.** The core is relaunched from an AMI into the private subnet.
+
+| Instance | Type | Private IP | Public IP |
+|---|---|---|---|
+| `5g-core-private` | m7i-flex.large | 10.0.143.157 | none |
+| `5g-ran` | t3.small | 10.0.4.73 | yes |
+
+![Instances](screenshots/05_aws_instances.png)
+
+**Multi-host configuration.** Files in [`config/`](config/):
+- [`sa-multihost.yaml`](config/sa-multihost.yaml) – publishes NGAP (38412/sctp) and GTP-U (2152/udp) on the core host;
+- [`ran-multihost.yaml`](config/ran-multihost.yaml) – gNB and UE on the host network of the RAN instance;
+- [`env-changes.md`](config/env-changes.md) – `.env` and `amf.yaml` changes.
 
 ```bash
-# Capture N2 signalling (SCTP/NGAP) and N3 user plane (GTP-U, UDP 2152) on the VM
-sudo tcpdump -i any -w ~/capture_5g.pcap 'sctp or udp port 2152'
-# In another terminal: generate traffic (UE re-registration + ping), then Ctrl+C the capture
-docker restart nr_ue && sleep 15 && docker exec nr_ue ping -I uesimtun0 -c 10 8.8.8.8
-# Copy the capture to the host and open it in Wireshark (filters: ngap, gtp)
-scp -P 2222 wessal@127.0.0.1:~/capture_5g.pcap .
+# core host
+docker compose -f sa-deploy.yaml -f sa-multihost.yaml up -d --force-recreate \
+  --no-deps mongo nrf scp ausf udr udm pcf bsf nssf amf smf upf webui
+# RAN host
+docker compose -f ran-multihost.yaml up -d nr_gnb
+docker compose -f ran-multihost.yaml up -d nr_ue
 ```
 
-Observed NGAP sequence: InitialUEMessage (Registration request) → Authentication request/response → Security mode command → InitialContextSetup → PDUSessionResourceSetup. With `gtp`, each packet shows two IP layers: the outer gNB → UPF tunnel (172.22.0.23 → 172.22.0.8, UDP 2152) and the inner UE → 8.8.8.8 ICMP.
+![NG Setup](screenshots/06_aws_ng_setup.png)
+![UE on AWS](screenshots/07_aws_ue_ping.png)
 
-## Throughput tests (iperf3)
+## 4. Signalling security: NEA0 vs NEA2
+
+By default the AMF prefers NEA0 (null ciphering). Captures on N2 before and after setting `ciphering_order : [ NEA2, NEA1, NEA0 ]`:
 
 ```bash
-sudo apt install -y iperf3
-iperf3 -s -D                                   # server on the VM (172.22.0.1 on the Docker network)
-UE_IP=$(docker exec nr_ue ip -4 -o addr show uesimtun0 | awk '{print $4}' | cut -d/ -f1)
-PID=$(docker inspect -f '{{.State.Pid}}' nr_ue)
-# Run the VM's iperf3 inside the UE network namespace, bound to the 5G tunnel address
-sudo nsenter -t $PID -n iperf3 -c 172.22.0.1 -B $UE_IP -t 10 -b 5M      # uplink
-sudo nsenter -t $PID -n iperf3 -c 172.22.0.1 -B $UE_IP -t 10 -b 5M -R   # downlink
+sudo tshark -r capture.pcap -o nas-5gs.null_decipher:TRUE -Y ngap -V \
+  | grep -iE "ciphering algorithm|PDU address information|DNN:"
 ```
+
+| | NEA0 | NEA2 |
+|---|---|---|
+| UE IP address | visible (192.168.100.3) | ciphered |
+| DNN | visible (internet) | ciphered |
+| NAS integrity | NIA2 | NIA2 |
+| Service | 0 % loss | 0 % loss, 4.9 ms |
+
+![NEA0](screenshots/08_nea0_cleartext.png)
+![NEA2](screenshots/09_nea2_ciphered.png)
+
+NEA2 protects the NAS signalling carried in NGAP; user-plane GTP-U traffic on N3 is not covered.
+
+## 5. Performance on AWS
+
+iperf3 server on the core, client on the RAN host bound to the UE tunnel address (`-B $UE_IP`), so traffic crosses the 5G user plane.
+
+| Target | Received | Retransmissions |
+|---|---|---|
+| 5 Mbit/s | 5.03 Mbit/s | 0 |
+| 20 Mbit/s | 20.1 Mbit/s | 8 |
+| 50 Mbit/s | 50.1 Mbit/s | 10 |
+| 100 Mbit/s | 100 Mbit/s | 17 |
+| 200 Mbit/s | 198 Mbit/s | 37 |
+| unlimited (uplink) | **343 Mbit/s** | 313 |
+| unlimited (downlink) | **303 Mbit/s** | 195 |
+
+![iperf3 uplink](screenshots/10_aws_iperf3_uplink.png)
+![iperf3 downlink](screenshots/11_aws_iperf3_downlink.png)
+
+The jump in retransmissions above 200 Mbit/s shows the processing limit of UERANSIM, which simulates the gNB and the UE in software.
 
 ## Troubleshooting
 
-**MongoDB exited with code 100, WebUI not responding.** The logs showed `No space left on device`: the Ubuntu installer had only allocated 12 GB of the 23 GB virtual disk to the root volume. Fix:
+| Problem | Fix |
+|---|---|
+| MongoDB exits (code 100), WebUI down: `No space left on device` | `sudo lvextend -r -l +100%FREE /dev/ubuntu-vg/ubuntu-lv` |
+| VM freezes during uncapped iperf3 (2 vCPU saturated by UERANSIM) | cap the rate (`-b 5M`), restart UPF → gNB → UE |
+| `metrics` image build fails on EC2 | start only the core functions with `--no-deps` |
+| Security group rejects protocol "SCTP" | use IP protocol number `132` |
+| SSH (port 22) blocked by the access network | AWS Systems Manager Session Manager |
 
-```bash
-sudo lvextend -r -l +100%FREE /dev/ubuntu-vg/ubuntu-lv
-docker compose -f sa-deploy.yaml down && docker compose -f sa-deploy.yaml up -d
-```
+## Limitations
 
-**VM freezing during an unlimited iperf3 test.** UERANSIM simulates the gNB and UE entirely in user space. An uncapped TCP test saturated the 2 vCPUs of the VM, froze SSH and stalled the user plane (ping 100% loss). Fix: cap the rate with `-b 5M`, then restart the user plane (`docker restart upf`, then `nr_gnb`, then `nr_ue`).
+- UERANSIM does not simulate the radio layer or scheduling: throughput reflects the user plane and CPU capacity, not a real air interface.
+- Single Availability Zone; default NACLs; no CloudWatch or VPC Flow Logs yet.
 
-**Unstable VM after "Save state".** Resuming the VM from a saved state left the user plane down and the VM sluggish. A clean reboot fixed it; the VM is now shut down normally instead.
+## Documentation
 
-## Screenshots
-
-| Step | Screenshot |
-| --- | --- |
-| 5G core containers started | ![core](screenshots/05-5g-core-started.png) |
-| Subscriber provisioned | ![webui](screenshots/06-webui-subscriber.png) |
-| gNB: NG Setup successful | ![gnb](screenshots/07-gnb-ng-setup.png) |
-| UE: PDU session established (`uesimtun0`, 192.168.100.2) | ![ue](screenshots/08-ue-pdu-session.png) |
-| Ping through the 5G user plane | ![ping](screenshots/09-ping-through-5g.png) |
-| Wireshark: NGAP registration flow | ![ngap](screenshots/10-wireshark-ngap.png) |
-| Wireshark: GTP-U encapsulation | ![gtpu](screenshots/11-wireshark-gtpu.png) |
-| iperf3 uplink | ![up](screenshots/12-iperf3-uplink.png) |
-| iperf3 downlink | ![down](screenshots/13-iperf3-downlink.png) |
-
-All setup screenshots are in [`screenshots/`](screenshots). A step-by-step command log (in French) is in [`docs/Journal_5G_FR.pdf`](docs/Journal_5G_FR.pdf).
-
-## Roadmap
-
-- [x] Local 5G SA deployment (core + gNB + UE), end-to-end connectivity
-- [x] Wireshark capture and analysis of NGAP (N2) and GTP-U (N3)
-- [x] Throughput measurements with iperf3 (uplink and downlink)
-- [ ] Find the maximum throughput of the simulated RAN (increase the cap step by step)
-- [ ] Network slicing (eMBB / URLLC)
-- [ ] Deployment on AWS (VPC, subnets, security groups)
+Full technical log (French): [`docs/Journal_5G_FR.pdf`](docs/Journal_5G_FR.pdf) – LaTeX source in `docs/Journal_5G_FR.tex`.
 
 ## Author
 
-Wessal Loubat, engineering student in Telecommunications & Networks at ENSEEIHT (Toulouse INP).
+Wessal Loubat – ENSEEIHT (Toulouse INP), Telecommunications & Networks

@@ -1,0 +1,9 @@
+# Core host (5g-core-private): publish NGAP and GTP-U so the remote gNB can reach the AMF and the UPF.
+# Usage: docker compose -f sa-deploy.yaml -f sa-multihost.yaml up -d --no-deps mongo nrf scp ausf udr udm pcf bsf nssf amf smf upf webui
+services:
+  amf:
+    ports:
+      - "38412:38412/sctp"   # N2 - NGAP over SCTP
+  upf:
+    ports:
+      - "2152:2152/udp"      # N3 - GTP-U

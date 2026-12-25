@@ -1,0 +1,35 @@
+# RAN host (5g-ran): UERANSIM gNB and UE on the host network, pointing to the remote AMF (AMF_IP in .env).
+# Usage: docker compose -f ran-multihost.yaml up -d nr_gnb && docker compose -f ran-multihost.yaml up -d nr_ue
+services:
+  nr_gnb:
+    image: docker_ueransim
+    container_name: nr_gnb
+    stdin_open: true
+    tty: true
+    volumes:
+      - ./ueransim:/mnt/ueransim
+      - /etc/localtime:/etc/localtime:ro
+    env_file:
+      - .env
+    environment:
+      - COMPONENT_NAME=ueransim-gnb
+    cap_add:
+      - NET_ADMIN
+    privileged: true
+    network_mode: host
+  nr_ue:
+    image: docker_ueransim
+    container_name: nr_ue
+    stdin_open: true
+    tty: true
+    volumes:
+      - ./ueransim:/mnt/ueransim
+      - /etc/localtime:/etc/localtime:ro
+    env_file:
+      - .env
+    environment:
+      - COMPONENT_NAME=ueransim-ue
+    cap_add:
+      - NET_ADMIN
+    privileged: true
+    network_mode: host
